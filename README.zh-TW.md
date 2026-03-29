@@ -70,15 +70,77 @@ func main() {
 ```
 {{ .name }}
 {{ .address }}
+{{ .order.total }}        {{/* 巢狀欄位 / map key 存取 */}}
+```
+
+### 模版變數
+
+使用 `:=` 宣告區域變數：
+
+```
+{{ $label := .firstName }}
+Hello, {{ $label }}!
+
+{{ $count := len .items }}
+共 {{ $count }} 筆
 ```
 
 ### 條件判斷
 
 ```
 {{ if .isPremium }}尊榮會員{{ end }}
+
+{{ if .isPremium }}
+  尊榮
+{{ else }}
+  一般
+{{ end }}
+
+{{ if gt .score 90 }}優秀{{ else if gt .score 60 }}及格{{ else }}不及格{{ end }}
 ```
 
 ### 迴圈
+
+#### 遍歷 slice
+
+```
+{{ range .items }}
+  {{ .name }}：{{ .price }}
+{{ end }}
+```
+
+使用 `$i` 取得索引：
+
+```
+{{ range $i, $item := .items }}
+  {{ $i }}：{{ $item.name }}
+{{ end }}
+```
+
+#### 遍歷 map（`map[string]string` / `map[string]any`）
+
+在 context 中傳入 map 值：
+
+```go
+err = tpl.Render(map[string]any{
+    "attrs": map[string]string{
+        "color": "red",
+        "size":  "large",
+    },
+})
+```
+
+在模版中遍歷：
+
+```
+{{ range $key, $value := .attrs }}
+  {{ $key }}：{{ $value }}
+{{ end }}
+```
+
+> key 的迭代順序為**字母排序**（Go 標準 map range 行為）。
+
+#### 遍歷 ODT 表格列 / 段落 / 行內文字
 
 對表格列、段落或行內文字進行迴圈時，使用簡寫前綴來移除外層的 ODT XML 元素：
 
@@ -89,8 +151,6 @@ func main() {
 | `{%p`   | `<text:p>`             |
 | `{%s`   | `<text:span>`          |
 
-**範例 — 迴圈輸出表格列：**
-
 在 ODT 表格中，將迴圈控制語句放在某一列的第一格：
 
 ```
@@ -98,6 +158,14 @@ func main() {
 ```
 
 該列元素本身會被移除，只保留模版語句。
+
+搭配 map range 使用：
+
+```
+{%tr range $key, $value := .attrs %}
+  （第一格）{{ $key }}   （第二格）{{ $value }}
+{%tr end %}
+```
 
 ### 跳脫字元 `{{` 與 `}}`
 

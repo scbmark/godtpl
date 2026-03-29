@@ -253,7 +253,7 @@ func (t *Template) renderXML(src string, ctx map[string]any) (string, error) {
 		"xml_safe": func(s string) string { return s },
 	}
 
-	tmpl, err := template.New("odt").Funcs(funcMap).Parse(src)
+	tmpl, err := template.New("odt").Option("missingkey=zero").Funcs(funcMap).Parse(src)
 	if err != nil {
 		return "", fmt.Errorf("parse error: %w", err)
 	}
@@ -264,6 +264,11 @@ func (t *Template) renderXML(src string, ctx map[string]any) (string, error) {
 	}
 
 	dst := buf.String()
+
+	// Replace "<no value>" that text/template emits for nil values with an
+	// empty string.  A nil context value should produce no output, not the
+	// literal string "<no value>" which is invalid inside XML.
+	dst = strings.ReplaceAll(dst, "<no value>", "")
 
 	// Remove the helper newlines we added before <text:p.
 	dst = strings.ReplaceAll(dst, "\n<text:p ", "<text:p ")

@@ -70,15 +70,77 @@ Templates use standard Go `text/template` syntax. Write directly inside your ODT
 ```
 {{ .name }}
 {{ .address }}
+{{ .order.total }}        {{/* nested field / map key access */}}
+```
+
+### Template variables
+
+Declare local variables with `:=`:
+
+```
+{{ $label := .firstName }}
+Hello, {{ $label }}!
+
+{{ $count := len .items }}
+Total: {{ $count }}
 ```
 
 ### Conditionals
 
 ```
 {{ if .isPremium }}Premium customer{{ end }}
+
+{{ if .isPremium }}
+  Premium
+{{ else }}
+  Standard
+{{ end }}
+
+{{ if gt .score 90 }}Excellent{{ else if gt .score 60 }}Pass{{ else }}Fail{{ end }}
 ```
 
 ### Loops
+
+#### Loop over a slice
+
+```
+{{ range .items }}
+  {{ .name }}: {{ .price }}
+{{ end }}
+```
+
+Access the loop index with `$i`:
+
+```
+{{ range $i, $item := .items }}
+  {{ $i }}: {{ $item.name }}
+{{ end }}
+```
+
+#### Loop over a map (`map[string]string` / `map[string]any`)
+
+Pass a map value in your context:
+
+```go
+err = tpl.Render(map[string]any{
+    "attrs": map[string]string{
+        "color": "red",
+        "size":  "large",
+    },
+})
+```
+
+Then iterate over it in the template:
+
+```
+{{ range $key, $value := .attrs }}
+  {{ $key }}: {{ $value }}
+{{ end }}
+```
+
+> Keys are iterated in **alphabetical order** (Go's standard map range behaviour).
+
+#### Loop over ODT table rows / paragraphs / spans
 
 For looping over table rows, paragraphs, or inline spans, use shorthand prefixes to strip the surrounding ODT XML element:
 
@@ -89,8 +151,6 @@ For looping over table rows, paragraphs, or inline spans, use shorthand prefixes
 | `{%p`   | `<text:p>`             |
 | `{%s`   | `<text:span>`          |
 
-**Example — loop over table rows:**
-
 In your ODT table, put the loop control in the first cell of a row:
 
 ```
@@ -98,6 +158,14 @@ In your ODT table, put the loop control in the first cell of a row:
 ```
 
 The row element itself is stripped; only the template statement remains.
+
+Combining with map range:
+
+```
+{%tr range $key, $value := .attrs %}
+  (first cell) {{ $key }}   (second cell) {{ $value }}
+{%tr end %}
+```
 
 ### Escaping literal `{{` and `}}`
 
