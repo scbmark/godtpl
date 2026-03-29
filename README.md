@@ -24,7 +24,7 @@ English | [繁體中文](README.zh-TW.md)
 ## Installation
 
 ```sh
-go get godtpl
+go get github.com/scbmark/godtpl
 ```
 
 ## Quick Start
@@ -36,7 +36,7 @@ go get godtpl
 package main
 
 import (
-    "godtpl"
+    "github.com/scbmark/godtpl"
     "log"
 )
 

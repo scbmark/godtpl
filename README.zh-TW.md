@@ -24,7 +24,7 @@
 ## 安裝
 
 ```sh
-go get godtpl
+go get github.com/scbmark/godtpl
 ```
 
 ## 快速開始
@@ -36,7 +36,7 @@ go get godtpl
 package main
 
 import (
-    "godtpl"
+    "github.com/scbmark/godtpl"
     "log"
 )
 
