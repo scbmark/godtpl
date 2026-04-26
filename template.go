@@ -53,10 +53,14 @@ package godtpl
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/xml"
 	"fmt"
 	"html"
 	"io"
 	"os"
+	"reflect"
+	"regexp"
+	"sort"
 	"strings"
 	"text/template"
 )
@@ -72,11 +76,19 @@ type Template struct {
 	extraImages    map[string][]byte // image filename → bytes
 	styleKeyToName map[string]string // styleKey(props) → style name
 	styleNameProps map[string]TextProps
+	listStyleXML   map[string]string
+	paraKeyToName  map[string]string
+	paraNameProps  map[string]ParagraphStyleProps
 	autoStyleSeq   int
 	subdocList     []*Subdoc
 	subdocCounter  int
 
 	IsRendered bool
+}
+
+// RenderOptions controls optional render behavior.
+type RenderOptions struct {
+	AutoEscape bool
 }
 
 // New loads an ODT template from a file.
@@ -98,7 +110,16 @@ func NewFromReader(r io.Reader) (*Template, error) {
 }
 
 func newFromBytes(data []byte) *Template {
-	return &Template{templateData: data}
+	return &Template{
+		templateData:   data,
+		modifiedFiles:  make(map[string][]byte),
+		extraImages:    make(map[string][]byte),
+		styleKeyToName: make(map[string]string),
+		styleNameProps: make(map[string]TextProps),
+		listStyleXML:   make(map[string]string),
+		paraKeyToName:  make(map[string]string),
+		paraNameProps:  make(map[string]ParagraphStyleProps),
+	}
 }
 
 // ── ZIP helpers ───────────────────────────────────────────────────────────────
@@ -168,26 +189,35 @@ func (t *Template) registerSubdoc(sd *Subdoc) {
 // Render renders the template with the supplied context map and stores the
 // result internally.  Call SaveTo or Save afterwards to write the output.
 func (t *Template) Render(ctx map[string]any) error {
+	return t.RenderWithOptions(ctx, RenderOptions{})
+}
+
+// RenderWithOptions renders the template with the supplied context map and options.
+func (t *Template) RenderWithOptions(ctx map[string]any, opts RenderOptions) error {
 	// Reset per-render state.
 	t.modifiedFiles = make(map[string][]byte)
 	t.extraImages = make(map[string][]byte)
 	t.styleKeyToName = make(map[string]string)
 	t.styleNameProps = make(map[string]TextProps)
+	t.listStyleXML = make(map[string]string)
+	t.paraKeyToName = make(map[string]string)
+	t.paraNameProps = make(map[string]ParagraphStyleProps)
 	t.autoStyleSeq = 0
 	t.subdocList = nil
 	t.subdocCounter = 1
 
 	// Reset any Subdoc objects found in the context.
 	resetContextSubdocs(ctx)
+	renderCtx := prepareContext(ctx, opts.AutoEscape).(map[string]any)
 
 	// ── content.xml ──────────────────────────────────────────────────────────
-	contentXML, err := t.buildXMLPart("content.xml", ctx)
+	contentXML, err := t.buildXMLPart("content.xml", renderCtx)
 	if err != nil {
 		return fmt.Errorf("godtpl: rendering content.xml: %w", err)
 	}
 
 	// Inject auto-styles generated during rendering (e.g. by RichText).
-	if len(t.styleKeyToName) > 0 {
+	if len(t.styleKeyToName) > 0 || len(t.listStyleXML) > 0 || len(t.paraNameProps) > 0 {
 		contentXML = t.injectAutoStyles(contentXML)
 	}
 
@@ -209,11 +239,11 @@ func (t *Template) Render(ctx map[string]any) error {
 
 	// ── styles.xml (optional) ────────────────────────────────────────────────
 	if t.hasZipEntry("styles.xml") {
-		stylesXML, err := t.buildXMLPart("styles.xml", ctx)
-		if err == nil {
-			t.modifiedFiles["styles.xml"] = []byte(stylesXML)
+		stylesXML, err := t.buildXMLPart("styles.xml", renderCtx)
+		if err != nil {
+			return fmt.Errorf("godtpl: rendering styles.xml: %w", err)
 		}
-		// Silently ignore errors from styles.xml – it may not contain any tags.
+		t.modifiedFiles["styles.xml"] = []byte(stylesXML)
 	}
 
 	// ── META-INF/manifest.xml (images) ───────────────────────────────────────
@@ -237,7 +267,14 @@ func (t *Template) buildXMLPart(name string, ctx map[string]any) (string, error)
 		return "", err
 	}
 	patched := patchXML(raw)
-	return t.renderXML(patched, ctx)
+	rendered, err := t.renderXML(patched, ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := checkWellFormed(rendered, name); err != nil {
+		return "", err
+	}
+	return rendered, nil
 }
 
 // renderXML executes the Go text/template on the patched XML string.
@@ -245,6 +282,7 @@ func (t *Template) renderXML(src string, ctx map[string]any) (string, error) {
 	// Insert newlines before <text:p for better error line numbers.
 	src = strings.ReplaceAll(src, "<text:p ", "\n<text:p ")
 	src = strings.ReplaceAll(src, "<text:p>", "\n<text:p>")
+	src = markLoopIterations(src)
 
 	funcMap := template.FuncMap{
 		// xml_escape: escape a string for safe insertion into XML.
@@ -281,8 +319,128 @@ func (t *Template) renderXML(src string, ctx map[string]any) (string, error) {
 	dst = strings.ReplaceAll(dst, "%_}", "%}")
 
 	dst = resolveListing(dst)
+	dst = continueNumberingInLoopLists(dst)
 	dst = mergeConsecutiveLists(dst)
+	dst = removeOrphanedSpanClosings(dst)
 	return dst, nil
+}
+
+func checkWellFormed(xmlText, partName string) error {
+	dec := xml.NewDecoder(strings.NewReader(xmlText))
+	for {
+		if _, err := dec.Token(); err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return fmt.Errorf(
+				"rendered %s is not well-formed XML: %v. A common cause is a template tag that crosses an ODF element boundary. Use the element-level shorthands to align loop boundaries with the repeated element: {%%tr %%} for <table:table-row>, {%%tc %%} for <table:table-cell>, {%%p %%} for <text:p>, {%%s %%} for <text:span>, {%%li %%} for <text:list-item>",
+				partName,
+				err,
+			)
+		}
+	}
+}
+
+type escapedString string
+
+func (s escapedString) String() string {
+	return string(s)
+}
+
+func prepareContext(v any, autoEscape bool) any {
+	if !autoEscape || v == nil {
+		return v
+	}
+	if _, ok := v.(fmt.Stringer); ok {
+		return v
+	}
+	switch val := v.(type) {
+	case string:
+		return escapedString(html.EscapeString(val))
+	case map[string]any:
+		cloned := make(map[string]any, len(val))
+		for k, item := range val {
+			cloned[k] = prepareContext(item, autoEscape)
+		}
+		return cloned
+	}
+
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]any, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out[i] = prepareContext(rv.Index(i).Interface(), autoEscape)
+		}
+		return out
+	case reflect.Map:
+		if rv.Type().Key().Kind() != reflect.String {
+			return v
+		}
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[iter.Key().String()] = prepareContext(iter.Value().Interface(), autoEscape)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+var reRootVariable = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.\s*([A-Za-z_][A-Za-z0-9_]*)`)
+
+// GetUndeclaredVariables returns sorted root-level variable names referenced by content.xml.
+func (t *Template) GetUndeclaredVariables() ([]string, error) {
+	raw, err := t.readZipEntry("content.xml")
+	if err != nil {
+		return nil, err
+	}
+	patched := patchXML(raw)
+	seen := make(map[string]bool)
+	for _, block := range extractTemplateBlocks(patched) {
+		for _, match := range reRootVariable.FindAllStringSubmatch(block, -1) {
+			if len(match) >= 2 {
+				seen[match[1]] = true
+			}
+		}
+	}
+
+	var vars []string
+	for name := range seen {
+		vars = append(vars, name)
+	}
+	sort.Strings(vars)
+	return vars, nil
+}
+
+func extractTemplateBlocks(src string) []string {
+	var blocks []string
+	for i := 0; i < len(src); i++ {
+		if i+1 >= len(src) || src[i] != '{' {
+			continue
+		}
+		endDelim := ""
+		switch src[i+1] {
+		case '{':
+			endDelim = "}}"
+		case '%':
+			endDelim = "%}"
+		case '#':
+			endDelim = "#}"
+		}
+		if endDelim == "" {
+			continue
+		}
+		end := strings.Index(src[i+2:], endDelim)
+		if end < 0 {
+			continue
+		}
+		end = i + 2 + end + len(endDelim)
+		blocks = append(blocks, src[i:end])
+		i = end - 1
+	}
+	return blocks
 }
 
 // ── Save ──────────────────────────────────────────────────────────────────────

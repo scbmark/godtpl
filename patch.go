@@ -41,6 +41,7 @@ func patchXML(xml string) string {
 
 	// Step 3 – handle {%tr/%tc/%p/%s and {{tr/{{tc/{{p/{{s shorthands
 	xml = applyShorthands(xml)
+	xml = applyListRestartMarkers(xml)
 
 	// Step 4 – whitespace-trimming markers: remove span boundaries near {{- / -}}
 	xml = reStep4GoStart.ReplaceAllString(xml, "{{-")
@@ -108,8 +109,8 @@ func stripTagsInTemplateBlocks(s string) string {
 // ── Step 3 shorthands ────────────────────────────────────────────────────────
 
 type tagMapping struct {
-	shorthand string // "tr", "tc", "p", "s"
-	xmlTag    string // "table:table-row", "table:table-cell", "text:p", "text:span"
+	shorthand string
+	xmlTag    string
 }
 
 var tagMappings = []tagMapping{
@@ -117,6 +118,8 @@ var tagMappings = []tagMapping{
 	{"tc", "table:table-cell"},
 	{"p", "text:p"},
 	{"s", "text:span"},
+	{"li", "text:list-item"},
+	{"block", "text:p"},
 }
 
 // applyShorthands applies all tag-level shorthands.
@@ -212,6 +215,9 @@ func applyTagShorthand(src, shorthand, xmlTag string) string {
 				stmt = stmt[:len(stmt)-2] + "}}"
 			}
 			b.WriteString(src[pos:openStart])
+			if shorthand == "li" && strings.Contains(src[openStart:openEnd], `text:start-value=`) {
+				b.WriteString(listRestartMarker)
+			}
 			b.WriteString("{{ ")
 			b.WriteString(stmt)
 			pos = closeStart + len(closeTag)
@@ -340,4 +346,44 @@ func unescapeInTemplateTags(s string) string {
 		inner = strings.ReplaceAll(inner, "\u2019", "'")
 		return subs[1] + inner + subs[3]
 	})
+}
+
+var reListRestartParts = regexp.MustCompile(`(<text:list\b[^>]*>|</text:list>|` + regexp.QuoteMeta(listRestartMarker) + `)`)
+var reListOpenFull = regexp.MustCompile(`^<text:list\b[^>]*>$`)
+var reContinueTrue = regexp.MustCompile(`\s*text:continue-numbering="(?:true|1)"`)
+
+func applyListRestartMarkers(xml string) string {
+	if !strings.Contains(xml, listRestartMarker) {
+		return xml
+	}
+	parts := reListRestartParts.Split(xml, -1)
+	tokens := reListRestartParts.FindAllString(xml, -1)
+	stack := make([]int, 0, 8)
+
+	for idx, tok := range tokens {
+		switch {
+		case tok == listRestartMarker:
+			if len(stack) > 0 {
+				openIdx := stack[len(stack)-1]
+				tokens[openIdx] = reContinueTrue.ReplaceAllString(tokens[openIdx], "")
+			}
+			tokens[idx] = ""
+		case tok == "</text:list>":
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		case reListOpenFull.MatchString(tok):
+			stack = append(stack, idx)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(parts[0])
+	for i, tok := range tokens {
+		b.WriteString(tok)
+		if i+1 < len(parts) {
+			b.WriteString(parts[i+1])
+		}
+	}
+	return b.String()
 }

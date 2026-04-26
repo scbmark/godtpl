@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"godtpl"
+	"github.com/scbmark/godtpl"
 )
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

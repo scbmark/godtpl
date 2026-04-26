@@ -14,11 +14,13 @@
 ## 功能特色
 
 - 在 ODT 檔內使用標準 Go `text/template` 語法
-- 對表格列、段落、行內文字進行迴圈輸出
+- 對表格列、儲存格、段落、行內文字與清單項目進行迴圈輸出
 - 富文字格式（粗體、斜體、顏色、字體大小等）
 - 多行文字，支援換行、Tab 與段落分隔
 - 嵌入行內圖片
 - 嵌入子文件（合併多個 ODT 檔）
+- 用 `StructuredBlock` 在 Go 端建立混合段落與巢狀清單
+- 在渲染前分析未宣告的 root-level 變數
 - 無外部依賴，僅使用標準函式庫
 
 ## 安裝
@@ -140,9 +142,9 @@ err = tpl.Render(map[string]any{
 
 > key 的迭代順序為**字母排序**（Go 標準 map range 行為）。
 
-#### 遍歷 ODT 表格列 / 段落 / 行內文字
+#### 遍歷 ODT 結構元素
 
-對表格列、段落或行內文字進行迴圈時，使用簡寫前綴來移除外層的 ODT XML 元素：
+當模版語句要控制整個 ODT XML 元素時，可用簡寫前綴移除外層元素：
 
 | 前綴    | 移除的元素              |
 |---------|------------------------|
@@ -150,6 +152,8 @@ err = tpl.Render(map[string]any{
 | `{%tc`  | `<table:table-cell>`   |
 | `{%p`   | `<text:p>`             |
 | `{%s`   | `<text:span>`          |
+| `{%li`  | `<text:list-item>`     |
+| `{{block` | 佔位 `<text:p>`       |
 
 在 ODT 表格中，將迴圈控制語句放在某一列的第一格：
 
@@ -166,6 +170,20 @@ err = tpl.Render(map[string]any{
   （第一格）{{ $key }}   （第二格）{{ $value }}
 {%tr end %}
 ```
+
+清單項目迴圈範例：
+
+```
+{%li range .items %}  {{ . }}  {%li end %}
+```
+
+區塊佔位範例：
+
+```
+{{block .content }}
+```
+
+當替換值本身會輸出 `<text:p>` / `<text:list>` 混合 XML，而不是單純行內文字時，請使用 `{{block ...}}`。
 
 ### 跳脫字元 `{{` 與 `}}`
 
@@ -205,11 +223,20 @@ tpl, err := godtpl.NewFromReader(r)
 // 以 context map 渲染
 err = tpl.Render(map[string]any{ ... })
 
+// 使用選項渲染（例如：自動跳脫一般字串）
+err = tpl.RenderWithOptions(
+    map[string]any{ ... },
+    godtpl.RenderOptions{AutoEscape: true},
+)
+
 // 儲存至檔案
 err = tpl.SaveTo("output.odt")
 
 // 儲存至 io.Writer
 err = tpl.Save(w)
+
+// 取得 content.xml 中引用但尚未提供的 root-level 變數
+vars, err := tpl.GetUndeclaredVariables()
 ```
 
 同一個 `Template` 實例可以用不同的 context 多次渲染。
@@ -294,6 +321,8 @@ img.Height = "2cm"
 
 支援格式：PNG、JPG、GIF、BMP、SVG、TIFF、WEBP。
 
+若只設定 `Width` 或 `Height` 其中一個尺寸，`InlineImage` 會在圖片格式可提供原始像素大小時，自動等比推算另一個尺寸。
+
 ### 子文件 — `Subdoc`
 
 將另一個 ODT 檔嵌入至輸出文件中。
@@ -308,6 +337,33 @@ ctx["chapter"] = sd
 ```
 
 子文件的樣式會自動加上前綴以避免命名衝突。
+
+### 結構化內容 — `StructuredBlock`
+
+`StructuredBlock` 用來在 Go 端建立混合段落與巢狀清單，並透過 `{{block ...}}` 插入文件。
+
+```go
+block := godtpl.NewStructuredBlock(tpl)
+_ = block.AddParagraph("Findings:", godtpl.ParagraphOptions{})
+_ = block.AddListItem("Authentication", godtpl.ListItemOptions{Level: 1})
+_ = block.AddParagraph("Password reset flow", godtpl.ParagraphOptions{InListItem: true})
+_ = block.AddListItem("SMS fallback", godtpl.ListItemOptions{Level: 2})
+
+ctx["content"] = block
+```
+
+可用元件：
+
+- `StructuredBlock`
+- `ParagraphOptions`
+- `ListItemOptions`
+- `NumberedListStyle`
+- `BulletListStyle`
+- `LevelSpec`
+- `BulletLevelSpec`
+- `LabelFollowedBy`
+
+段落縮排樣式與程式化清單樣式會在渲染時自動註冊到 `office:automatic-styles`。
 
 ## 系統需求
 

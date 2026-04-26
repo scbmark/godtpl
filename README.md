@@ -14,11 +14,13 @@ English | [繁體中文](README.zh-TW.md)
 ## Features
 
 - Use standard Go `text/template` syntax inside ODT files
-- Loop over table rows, paragraphs, and inline spans
+- Loop over table rows, cells, paragraphs, spans, and list items
 - Rich text formatting (bold, italic, color, font size, etc.)
 - Multi-line text with newlines, tabs, and paragraph breaks
 - Embed inline images
 - Embed sub-documents (merge multiple ODT files)
+- Build mixed paragraphs and nested lists with `StructuredBlock`
+- Inspect undeclared root variables before rendering
 - No external dependencies — standard library only
 
 ## Installation
@@ -140,9 +142,9 @@ Then iterate over it in the template:
 
 > Keys are iterated in **alphabetical order** (Go's standard map range behaviour).
 
-#### Loop over ODT table rows / paragraphs / spans
+#### Loop over ODT structural elements
 
-For looping over table rows, paragraphs, or inline spans, use shorthand prefixes to strip the surrounding ODT XML element:
+Use shorthand prefixes when a template action should control the whole surrounding ODT XML element:
 
 | Prefix  | Strips element         |
 |---------|------------------------|
@@ -150,6 +152,8 @@ For looping over table rows, paragraphs, or inline spans, use shorthand prefixes
 | `{%tc`  | `<table:table-cell>`   |
 | `{%p`   | `<text:p>`             |
 | `{%s`   | `<text:span>`          |
+| `{%li`  | `<text:list-item>`     |
+| `{{block` | placeholder `<text:p>` |
 
 In your ODT table, put the loop control in the first cell of a row:
 
@@ -166,6 +170,20 @@ Combining with map range:
   (first cell) {{ $key }}   (second cell) {{ $value }}
 {%tr end %}
 ```
+
+List-item loop example:
+
+```
+{%li range .items %}  {{ . }}  {%li end %}
+```
+
+Block placeholder example:
+
+```
+{{block .content }}
+```
+
+Use `{{block ...}}` when the replacement value emits its own mix of `<text:p>` / `<text:list>` XML rather than inline text.
 
 ### Escaping literal `{{` and `}}`
 
@@ -205,11 +223,20 @@ tpl, err := godtpl.NewFromReader(r)
 // Render with a context map
 err = tpl.Render(map[string]any{ ... })
 
+// Render with options (for example: auto-escape plain strings)
+err = tpl.RenderWithOptions(
+    map[string]any{ ... },
+    godtpl.RenderOptions{AutoEscape: true},
+)
+
 // Save to a file
 err = tpl.SaveTo("output.odt")
 
 // Save to an io.Writer
 err = tpl.Save(w)
+
+// Inspect undeclared root variables referenced by content.xml
+vars, err := tpl.GetUndeclaredVariables()
 ```
 
 The same `Template` instance can be rendered multiple times with different contexts.
@@ -294,6 +321,8 @@ img.Height = "2cm"
 
 Supported formats: PNG, JPG, GIF, BMP, SVG, TIFF, WEBP.
 
+If only `Width` or `Height` is set, `InlineImage` computes the other dimension proportionally when the image format exposes intrinsic pixel size.
+
 ### Sub-documents — `Subdoc`
 
 Embed a separate ODT file inside the output document.
@@ -308,6 +337,33 @@ ctx["chapter"] = sd
 ```
 
 Styles from sub-documents are automatically prefixed to avoid name collisions.
+
+### Structured content — `StructuredBlock`
+
+`StructuredBlock` builds mixed paragraphs and nested lists on the Go side, then injects the result with `{{block ...}}`.
+
+```go
+block := godtpl.NewStructuredBlock(tpl)
+_ = block.AddParagraph("Findings:", godtpl.ParagraphOptions{})
+_ = block.AddListItem("Authentication", godtpl.ListItemOptions{Level: 1})
+_ = block.AddParagraph("Password reset flow", godtpl.ParagraphOptions{InListItem: true})
+_ = block.AddListItem("SMS fallback", godtpl.ListItemOptions{Level: 2})
+
+ctx["content"] = block
+```
+
+Available building blocks:
+
+- `StructuredBlock`
+- `ParagraphOptions`
+- `ListItemOptions`
+- `NumberedListStyle`
+- `BulletListStyle`
+- `LevelSpec`
+- `BulletLevelSpec`
+- `LabelFollowedBy`
+
+Paragraph indent styles and programmatic list styles are auto-registered into `office:automatic-styles` during render.
 
 ## Requirements
 

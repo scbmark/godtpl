@@ -19,6 +19,12 @@ type TextProps struct {
 	Subscript   bool
 }
 
+// ParagraphStyleProps holds automatic paragraph style properties.
+type ParagraphStyleProps struct {
+	MarginLeft string
+	TextIndent string
+}
+
 // styleKey returns a canonical string key for deduplicating auto-styles.
 func styleKey(p TextProps) string {
 	var parts []string
@@ -73,7 +79,12 @@ func (t *Template) buildAutoStylesXML() string {
 		return ""
 	}
 	var sb strings.Builder
+	names := make([]string, 0, len(t.styleKeyToName))
 	for _, name := range t.styleKeyToName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
 		props := t.styleNameProps[name]
 		var tp []string
 
@@ -131,9 +142,97 @@ func (t *Template) buildAutoStylesXML() string {
 	return sb.String()
 }
 
-// injectAutoStyles injects automatic text styles into content.xml.
+func paragraphStyleKey(props ParagraphStyleProps) string {
+	var parts []string
+	if props.MarginLeft != "" {
+		parts = append(parts, "margin_left="+props.MarginLeft)
+	}
+	if props.TextIndent != "" {
+		parts = append(parts, "text_indent="+props.TextIndent)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, " ")
+}
+
+func (t *Template) nextListStyleName() string {
+	return fmt.Sprintf("odttpl_L%d", len(t.listStyleXML)+1)
+}
+
+func (t *Template) registerListStyle(name, xml string) string {
+	if t.listStyleXML == nil {
+		t.listStyleXML = make(map[string]string)
+	}
+	t.listStyleXML[name] = xml
+	return name
+}
+
+func (t *Template) buildListStylesXML() string {
+	if len(t.listStyleXML) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(t.listStyleXML))
+	for name := range t.listStyleXML {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var sb strings.Builder
+	for _, name := range names {
+		sb.WriteString(t.listStyleXML[name])
+	}
+	return sb.String()
+}
+
+func (t *Template) registerParaStyle(props ParagraphStyleProps) string {
+	if t.paraKeyToName == nil {
+		t.paraKeyToName = make(map[string]string)
+	}
+	if t.paraNameProps == nil {
+		t.paraNameProps = make(map[string]ParagraphStyleProps)
+	}
+	key := paragraphStyleKey(props)
+	if key == "" {
+		return ""
+	}
+	if name, ok := t.paraKeyToName[key]; ok {
+		return name
+	}
+	name := fmt.Sprintf("odttpl_P%d", len(t.paraKeyToName)+1)
+	t.paraKeyToName[key] = name
+	t.paraNameProps[name] = props
+	return name
+}
+
+func (t *Template) buildParaStylesXML() string {
+	if len(t.paraNameProps) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(t.paraNameProps))
+	for name := range t.paraNameProps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var sb strings.Builder
+	for _, name := range names {
+		props := t.paraNameProps[name]
+		var pp []string
+		if props.MarginLeft != "" {
+			pp = append(pp, fmt.Sprintf(`fo:margin-left="%s"`, props.MarginLeft))
+		}
+		if props.TextIndent != "" {
+			pp = append(pp, fmt.Sprintf(`fo:text-indent="%s"`, props.TextIndent))
+		}
+		fmt.Fprintf(&sb,
+			`<style:style style:name="%s" style:family="paragraph"><style:paragraph-properties %s/></style:style>`,
+			name,
+			strings.Join(pp, " "),
+		)
+	}
+	return sb.String()
+}
+
+// injectAutoStyles injects automatic text, paragraph, and list styles into content.xml.
 func (t *Template) injectAutoStyles(contentXML string) string {
-	stylesXML := t.buildAutoStylesXML()
+	stylesXML := t.buildAutoStylesXML() + t.buildParaStylesXML() + t.buildListStylesXML()
 	if stylesXML == "" {
 		return contentXML
 	}
